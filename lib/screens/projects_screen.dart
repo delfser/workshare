@@ -486,13 +486,19 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
       if (joined == null || joined.trim().isEmpty) return;
 
-      final result = await _projectService.joinProjectByCode(
+      final outcome = await _projectService.joinProjectByCode(
         code: joined,
         userId: userId,
         email: email,
       );
       if (!mounted) return;
-      if (result == JoinByCodeResult.alreadyMember) {
+      await _addJoinedProjectLocally(
+        projectId: outcome.projectId,
+        userId: userId,
+        email: email,
+      );
+      if (!mounted) return;
+      if (outcome.result == JoinByCodeResult.alreadyMember) {
         showAppNotice(context, 'Du bist bereits in diesem Projekt.',
             type: AppNoticeType.info);
       } else {
@@ -500,7 +506,12 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
             type: AppNoticeType.success);
       }
       if (mounted) {
-        setState(() {});
+        setState(() {
+          _projectsStream = null;
+          _projectsStreamKey = '';
+          _membershipsStream = null;
+          _membershipsUserId = null;
+        });
       }
     } catch (e) {
       if (!mounted) return;
@@ -511,6 +522,32 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         type: AppNoticeType.error,
       );
     }
+  }
+
+  Future<void> _addJoinedProjectLocally({
+    required String projectId,
+    required String userId,
+    required String email,
+  }) async {
+    if (_lastMemberships.every((m) => m.projectId != projectId)) {
+      _lastMemberships = [
+        ProjectMember(
+          id: '${projectId}_$userId',
+          projectId: projectId,
+          userId: userId,
+          email: email.toLowerCase(),
+          role: ProjectRole.worker,
+          invitedBy: null,
+          joinedAt: DateTime.now(),
+        ),
+        ..._lastMemberships,
+      ];
+    }
+
+    if (_lastProjects.any((p) => p.id == projectId)) return;
+    final project = await _projectService.getProjectById(projectId);
+    if (project == null) return;
+    _lastProjects = [project, ..._lastProjects];
   }
 
   @override

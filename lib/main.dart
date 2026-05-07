@@ -10,6 +10,7 @@ import 'providers/theme_provider.dart';
 import 'screens/home_shell.dart';
 import 'screens/login_screen.dart';
 import 'services/auth_service.dart';
+import 'services/firebase_service.dart';
 import 'services/invitation_service.dart';
 import 'services/notification_service.dart';
 
@@ -18,6 +19,7 @@ Future<void> main() async {
   await Firebase.initializeApp(
     options: DefaultFirebaseOptions.currentPlatform,
   );
+  await FirebaseService.configureOfflineSupport();
 
   final themeProvider = ThemeProvider();
   await themeProvider.load();

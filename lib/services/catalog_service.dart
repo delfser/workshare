@@ -24,6 +24,12 @@ class SampleCatalogUnloadResult {
 }
 
 class CatalogService {
+  String? normalizeBarcode(String? value) {
+    final trimmed = value?.trim() ?? '';
+    if (trimmed.isEmpty) return null;
+    return trimmed.replaceAll(RegExp(r'\s+'), '').toUpperCase();
+  }
+
   Set<String> _sampleKeys() {
     return {
       for (final e in sampleCatalogEntries)
@@ -35,6 +41,18 @@ class CatalogService {
     return error is FirebaseException && error.code == 'permission-denied';
   }
 
+  Stream<String?> _streamDefaultCompanyIdForUser(String userId) {
+    return FirebaseService.companyMembers
+        .where('userId', isEqualTo: userId)
+        .limit(1)
+        .snapshots()
+        .map((snapshot) {
+      if (snapshot.docs.isEmpty) return null;
+      final id = (snapshot.docs.first.data()['companyId'] as String?) ?? '';
+      return id.trim().isEmpty ? null : id.trim();
+    }).onErrorReturn(null);
+  }
+
   Stream<List<CatalogEntry>> streamCatalogForUser(String userId) {
     final personalStream = FirebaseService.catalog
         .where('isActive', isEqualTo: true)
@@ -43,7 +61,8 @@ class CatalogService {
         .snapshots()
         .map((snapshot) => snapshot.docs
             .map((doc) => CatalogEntry.fromMap(doc.id, doc.data()))
-            .toList());
+            .toList())
+        .onErrorReturn(const <CatalogEntry>[]);
 
     final workgroupIdsStream = FirebaseService.workgroupMembers
         .where('userId', isEqualTo: userId)
@@ -54,16 +73,25 @@ class CatalogService {
               .where((id) => id.isNotEmpty)
               .toSet()
               .toList(),
-        );
+        )
+        .onErrorReturn(const <String>[]);
 
-    return CombineLatestStream.combine2<List<CatalogEntry>, List<String>,
-        ({List<CatalogEntry> personal, List<String> workgroupIds})>(
+    return CombineLatestStream.combine3<List<CatalogEntry>, List<String>, String?,
+        ({
+          List<CatalogEntry> personal,
+          List<String> workgroupIds,
+          String? companyId,
+        })>(
       personalStream,
       workgroupIdsStream,
-      (personal, workgroupIds) =>
-          (personal: personal, workgroupIds: workgroupIds),
+      _streamDefaultCompanyIdForUser(userId),
+      (personal, workgroupIds, companyId) => (
+        personal: personal,
+        workgroupIds: workgroupIds,
+        companyId: companyId,
+      ),
     ).switchMap((data) {
-      if (data.workgroupIds.isEmpty) {
+      if (data.workgroupIds.isEmpty && data.companyId == null) {
         final sorted = [...data.personal]
           ..sort((a, b) => a.nameLower.compareTo(b.nameLower));
         return Stream.value(sorted);
@@ -82,7 +110,22 @@ class CatalogService {
               .snapshots()
               .map((snapshot) => snapshot.docs
                   .map((doc) => CatalogEntry.fromMap(doc.id, doc.data()))
-                  .toList()),
+                  .toList())
+              .onErrorReturn(const <CatalogEntry>[]),
+        );
+      }
+
+      final companyId = data.companyId;
+      if (companyId != null && companyId.isNotEmpty) {
+        streams.add(
+          FirebaseService.catalog
+              .where('isActive', isEqualTo: true)
+              .where('companyId', isEqualTo: companyId)
+              .snapshots()
+              .map((snapshot) => snapshot.docs
+                  .map((doc) => CatalogEntry.fromMap(doc.id, doc.data()))
+                  .toList())
+              .onErrorReturn(const <CatalogEntry>[]),
         );
       }
 
@@ -142,6 +185,23 @@ class CatalogService {
       }
     }
 
+    final companyId = await getDefaultCompanyIdForUser(userId);
+    if (companyId != null && companyId.isNotEmpty) {
+      try {
+        final companySnapshot = await FirebaseService.catalog
+            .where('isActive', isEqualTo: true)
+            .where('companyId', isEqualTo: companyId)
+            .limit(250)
+            .get()
+            .timeout(const Duration(seconds: 12));
+        for (final doc in companySnapshot.docs) {
+          merged[doc.id] = CatalogEntry.fromMap(doc.id, doc.data());
+        }
+      } catch (e) {
+        if (!_isPermissionDenied(e)) rethrow;
+      }
+    }
+
     final filtered = merged.values.where((e) {
       final key =
           (e.nameLower.isNotEmpty ? e.nameLower : e.name.trim().toLowerCase());
@@ -160,22 +220,123 @@ class CatalogService {
     return filtered.take(10).toList();
   }
 
-  Future<String?> getDefaultWorkgroupIdForUser(String userId) async {
-    final membership = await FirebaseService.workgroupMembers
-        .where('userId', isEqualTo: userId)
-        .limit(1)
+  Future<CatalogEntry?> findByBarcodeForProject({
+    required String barcode,
+    required String userId,
+    String? projectWorkgroupId,
+  }) async {
+    final normalized = normalizeBarcode(barcode);
+    if (normalized == null) return null;
+
+    final personalSnapshot = await FirebaseService.catalog
+        .where('isActive', isEqualTo: true)
+        .where('createdBy', isEqualTo: userId)
+        .where('workgroupId', isEqualTo: null)
+        .limit(200)
         .get()
         .timeout(const Duration(seconds: 12));
-    if (membership.docs.isEmpty) return null;
-    return membership.docs.first.data()['workgroupId'] as String?;
+
+    final merged = <CatalogEntry>[
+      for (final doc in personalSnapshot.docs) CatalogEntry.fromMap(doc.id, doc.data()),
+    ];
+
+    if (projectWorkgroupId != null && projectWorkgroupId.isNotEmpty) {
+      try {
+        final workgroupSnapshot = await FirebaseService.catalog
+            .where('isActive', isEqualTo: true)
+            .where('workgroupId', isEqualTo: projectWorkgroupId)
+            .limit(250)
+            .get()
+            .timeout(const Duration(seconds: 12));
+        merged.addAll(
+          workgroupSnapshot.docs
+              .map((doc) => CatalogEntry.fromMap(doc.id, doc.data())),
+        );
+      } catch (e) {
+        if (!_isPermissionDenied(e)) rethrow;
+      }
+    }
+
+    final companyId = await getDefaultCompanyIdForUser(userId);
+    if (companyId != null && companyId.isNotEmpty) {
+      try {
+        final companySnapshot = await FirebaseService.catalog
+            .where('isActive', isEqualTo: true)
+            .where('companyId', isEqualTo: companyId)
+            .limit(250)
+            .get()
+            .timeout(const Duration(seconds: 12));
+        merged.addAll(
+          companySnapshot.docs
+              .map((doc) => CatalogEntry.fromMap(doc.id, doc.data())),
+        );
+      } catch (e) {
+        if (!_isPermissionDenied(e)) rethrow;
+      }
+    }
+
+    for (final entry in merged) {
+      if (normalizeBarcode(entry.barcode) == normalized) {
+        return entry;
+      }
+    }
+    return null;
+  }
+
+  Future<String?> getDefaultWorkgroupIdForUser(String userId) async {
+    try {
+      final membership = await FirebaseService.workgroupMembers
+          .where('userId', isEqualTo: userId)
+          .limit(1)
+          .get()
+          .timeout(const Duration(seconds: 12));
+      if (membership.docs.isEmpty) return null;
+      return membership.docs.first.data()['workgroupId'] as String?;
+    } catch (_) {
+      try {
+        final membership = await FirebaseService.workgroupMembers
+            .where('userId', isEqualTo: userId)
+            .limit(1)
+            .get(const GetOptions(source: Source.cache));
+        if (membership.docs.isEmpty) return null;
+        return membership.docs.first.data()['workgroupId'] as String?;
+      } catch (_) {
+        return null;
+      }
+    }
+  }
+
+  Future<String?> getDefaultCompanyIdForUser(String userId) async {
+    try {
+      final membership = await FirebaseService.companyMembers
+          .where('userId', isEqualTo: userId)
+          .limit(1)
+          .get()
+          .timeout(const Duration(seconds: 12));
+      if (membership.docs.isEmpty) return null;
+      return membership.docs.first.data()['companyId'] as String?;
+    } catch (_) {
+      try {
+        final membership = await FirebaseService.companyMembers
+            .where('userId', isEqualTo: userId)
+            .limit(1)
+            .get(const GetOptions(source: Source.cache));
+        if (membership.docs.isEmpty) return null;
+        return membership.docs.first.data()['companyId'] as String?;
+      } catch (_) {
+        return null;
+      }
+    }
   }
 
   Future<void> createEntry({
     required String name,
     required String unit,
+    String? barcode,
     String? category,
     required String createdBy,
     String? workgroupId,
+    String? companyId,
   }) async {
     final doc = FirebaseService.catalog.doc();
     final now = FirebaseService.now();
@@ -184,11 +345,15 @@ class CatalogService {
       'name': name.trim(),
       'nameLower': name.trim().toLowerCase(),
       'unit': unit.trim(),
+      'barcode': normalizeBarcode(barcode),
       'category': category?.trim().isEmpty == true ? null : category?.trim(),
       'createdBy': createdBy,
       'workgroupId': (workgroupId == null || workgroupId.trim().isEmpty)
           ? null
           : workgroupId.trim(),
+      'companyId': (companyId == null || companyId.trim().isEmpty)
+          ? null
+          : companyId.trim(),
       'isActive': true,
       'createdAt': now,
       'updatedAt': now,
@@ -199,14 +364,20 @@ class CatalogService {
     required String entryId,
     required String name,
     required String unit,
+    String? barcode,
     String? category,
+    String? companyId,
     required bool isActive,
   }) {
     return FirebaseService.catalog.doc(entryId).update({
       'name': name.trim(),
       'nameLower': name.trim().toLowerCase(),
       'unit': unit.trim(),
+      'barcode': normalizeBarcode(barcode),
       'category': category?.trim().isEmpty == true ? null : category?.trim(),
+      'companyId': (companyId == null || companyId.trim().isEmpty)
+          ? null
+          : companyId.trim(),
       'isActive': isActive,
       'updatedAt': FirebaseService.now(),
     });
@@ -219,6 +390,7 @@ class CatalogService {
   Future<SampleCatalogImportResult> importFixedSampleCatalog({
     required String userId,
   }) async {
+    final companyId = await getDefaultCompanyIdForUser(userId);
     final existingSnapshot = await FirebaseService.catalog
         .where('createdBy', isEqualTo: userId)
         .where('workgroupId', isEqualTo: null)
@@ -258,6 +430,7 @@ class CatalogService {
             : entry.category?.trim(),
         'createdBy': userId,
         'workgroupId': null,
+        'companyId': companyId,
         'isActive': true,
         'createdAt': now,
         'updatedAt': now,

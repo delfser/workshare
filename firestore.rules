@@ -71,6 +71,20 @@ service cloud.firestore {
     function companyDoc(companyId) {
       return get(/databases/$(database)/documents/companies/$(companyId));
     }
+    function companyDocAfter(companyId) {
+      return getAfter(/databases/$(database)/documents/companies/$(companyId));
+    }
+    function companyJoinCodeDoc(code) {
+      return get(/databases/$(database)/documents/company_join_codes/$(code));
+    }
+    function companyJoinCodeIsValid(code, companyId) {
+      return exists(/databases/$(database)/documents/company_join_codes/$(code)) &&
+        companyJoinCodeDoc(code).data.companyId == companyId &&
+        (
+          !('isActive' in companyJoinCodeDoc(code).data) ||
+          companyJoinCodeDoc(code).data.isActive == true
+        );
+    }
     function companyMemberId(companyId, uid) {
       return companyId + '_' + uid;
     }
@@ -111,27 +125,52 @@ service cloud.firestore {
         ? data.workgroupId
         : null;
     }
+    function catalogCompanyId(data) {
+      return data.companyId is string && data.companyId.size() > 0
+        ? data.companyId
+        : null;
+    }
+    function canUseCatalogScope(data) {
+      return (
+        catalogWorkgroupId(data) == null &&
+        catalogCompanyId(data) == null
+      ) ||
+      (
+        catalogWorkgroupId(data) != null &&
+        catalogCompanyId(data) == null &&
+        isWorkgroupMember(catalogWorkgroupId(data))
+      ) ||
+      (
+        catalogWorkgroupId(data) == null &&
+        catalogCompanyId(data) != null &&
+        isCompanyMember(catalogCompanyId(data))
+      ) ||
+      (
+        catalogWorkgroupId(data) != null &&
+        catalogCompanyId(data) != null &&
+        (
+          isWorkgroupMember(catalogWorkgroupId(data)) ||
+          isCompanyMember(catalogCompanyId(data))
+        )
+      );
+    }
     function canReadCatalog(data) {
       return isSignedIn() && (
         data.createdBy == request.auth.uid ||
         (
           catalogWorkgroupId(data) != null &&
           isWorkgroupMember(catalogWorkgroupId(data))
+        ) ||
+        (
+          catalogCompanyId(data) != null &&
+          isCompanyMember(catalogCompanyId(data))
         )
       );
     }
     function canWriteCatalogCreate(data) {
       return isSignedIn() &&
         data.createdBy == request.auth.uid &&
-        (
-          (
-            catalogWorkgroupId(data) == null
-          ) ||
-          (
-            catalogWorkgroupId(data) != null &&
-            isWorkgroupMember(catalogWorkgroupId(data))
-          )
-        );
+        canUseCatalogScope(data);
     }
     function canWriteCatalogExisting(data) {
       return isSignedIn() && (
@@ -139,7 +178,22 @@ service cloud.firestore {
         (
           catalogWorkgroupId(data) != null &&
           isWorkgroupMember(catalogWorkgroupId(data))
+        ) ||
+        (
+          catalogCompanyId(data) != null &&
+          isCompanyMember(catalogCompanyId(data))
         )
+      );
+    }
+    function canChangeCatalogScope(oldData, newData) {
+      return (
+        catalogWorkgroupId(oldData) == catalogWorkgroupId(newData) &&
+        catalogCompanyId(oldData) == catalogCompanyId(newData)
+      ) ||
+      (
+        catalogWorkgroupId(oldData) == null &&
+        catalogCompanyId(oldData) == null &&
+        canUseCatalogScope(newData)
       );
     }
 
@@ -219,7 +273,14 @@ service cloud.firestore {
           request.resource.data.userId == request.auth.uid &&
           request.resource.data.role == 'company_owner' &&
           request.resource.data.companyId is string &&
-          companyDoc(request.resource.data.companyId).data.ownerId == request.auth.uid
+          companyDocAfter(request.resource.data.companyId).data.ownerId == request.auth.uid
+        ) ||
+        (
+          request.resource.data.userId == request.auth.uid &&
+          request.resource.data.role == 'company_member' &&
+          request.resource.data.companyId is string &&
+          request.resource.data.joinCode is string &&
+          companyJoinCodeIsValid(request.resource.data.joinCode, request.resource.data.companyId)
         ) ||
         (
           request.resource.data.companyId is string &&
@@ -245,6 +306,25 @@ service cloud.firestore {
           hasCompanyRole(resource.data.companyId, ['company_owner', 'company_admin']) ||
           resource.data.userId == request.auth.uid
         );
+    }
+
+    match /company_join_codes/{code} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.companyId is string &&
+        (
+          request.resource.data.ownerId == request.auth.uid ||
+          hasCompanyRole(request.resource.data.companyId, ['company_owner', 'company_admin'])
+        );
+      allow update: if isSignedIn() &&
+        resource.data.companyId is string &&
+        (
+          isCompanyOwner(resource.data.companyId) ||
+          hasCompanyRole(resource.data.companyId, ['company_owner', 'company_admin'])
+        );
+      allow delete: if isSignedIn() &&
+        resource.data.companyId is string &&
+        isCompanyOwner(resource.data.companyId);
     }
 
     match /projects/{projectId} {
@@ -429,12 +509,14 @@ service cloud.firestore {
     }
 
     match /catalog_entries/{entryId} {
-      allow read: if canReadCatalog(resource.data);
+      allow get: if canReadCatalog(resource.data);
+      allow list: if isSignedIn();
       allow create: if canWriteCatalogCreate(request.resource.data) &&
         request.resource.data.nameLower == request.resource.data.name.lower();
       allow update: if canWriteCatalogExisting(resource.data) &&
         request.resource.data.createdBy == resource.data.createdBy &&
-        catalogWorkgroupId(request.resource.data) == catalogWorkgroupId(resource.data) &&
+        canChangeCatalogScope(resource.data, request.resource.data) &&
+        canUseCatalogScope(request.resource.data) &&
         request.resource.data.nameLower == request.resource.data.name.lower();
       allow delete: if canWriteCatalogExisting(resource.data);
     }

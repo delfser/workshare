@@ -12,6 +12,16 @@ import 'notification_service.dart';
 
 enum JoinByCodeResult { joined, alreadyMember }
 
+class JoinByCodeOutcome {
+  const JoinByCodeOutcome({
+    required this.result,
+    required this.projectId,
+  });
+
+  final JoinByCodeResult result;
+  final String projectId;
+}
+
 class ProjectService {
   static const _joinAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   final _random = Random.secure();
@@ -229,7 +239,7 @@ class ProjectService {
     return code;
   }
 
-  Future<JoinByCodeResult> joinProjectByCode({
+  Future<JoinByCodeOutcome> joinProjectByCode({
     required String code,
     required String userId,
     required String email,
@@ -261,7 +271,10 @@ class ProjectService {
     final memberDoc =
         await memberRef.get().timeout(const Duration(seconds: 15));
     if (memberDoc.exists) {
-      return JoinByCodeResult.alreadyMember;
+      return JoinByCodeOutcome(
+        result: JoinByCodeResult.alreadyMember,
+        projectId: projectId,
+      );
     }
 
     await memberRef.set({
@@ -286,7 +299,31 @@ class ProjectService {
       );
     }
 
-    return JoinByCodeResult.joined;
+    return JoinByCodeOutcome(
+      result: JoinByCodeResult.joined,
+      projectId: projectId,
+    );
+  }
+
+  Future<Project?> getProjectById(String projectId) async {
+    try {
+      final doc = await FirebaseService.projects
+          .doc(projectId)
+          .get()
+          .timeout(const Duration(seconds: 15));
+      if (!doc.exists || doc.data() == null) return null;
+      return Project.fromMap(doc.id, doc.data()!);
+    } catch (_) {
+      try {
+        final cached = await FirebaseService.projects
+            .doc(projectId)
+            .get(const GetOptions(source: Source.cache));
+        if (!cached.exists || cached.data() == null) return null;
+        return Project.fromMap(cached.id, cached.data()!);
+      } catch (_) {
+        return null;
+      }
+    }
   }
 
   Future<void> updateProject({

@@ -9,6 +9,7 @@ import '../services/firebase_service.dart';
 import '../utils/app_notice.dart';
 import '../utils/error_mapper.dart';
 import '../widgets/brand_logo.dart';
+import 'companies_screen.dart';
 import 'workgroups_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -197,6 +198,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onTap: () {
                 Navigator.of(context).push(MaterialPageRoute(
                     builder: (_) => const WorkgroupsScreen()));
+              },
+            ),
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.business_outlined),
+              title: const Text('Company Group'),
+              subtitle: const Text('Firmenweite Kataloggruppe erstellen oder beitreten'),
+              onTap: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const CompaniesScreen()),
+                );
               },
             ),
           ),

@@ -9,6 +9,13 @@ class FirebaseService {
   static final db = FirebaseFirestore.instance;
   static final storage = FirebaseStorage.instance;
 
+  static Future<void> configureOfflineSupport() async {
+    db.settings = const Settings(
+      persistenceEnabled: true,
+      cacheSizeBytes: Settings.CACHE_SIZE_UNLIMITED,
+    );
+  }
+
   static CollectionReference<Map<String, dynamic>> get users =>
       db.collection('users');
 
@@ -49,6 +56,15 @@ class FirebaseService {
 
   static CollectionReference<Map<String, dynamic>> get workgroupJoinCodes =>
       db.collection('workgroup_join_codes');
+
+  static CollectionReference<Map<String, dynamic>> get companies =>
+      db.collection('companies');
+
+  static CollectionReference<Map<String, dynamic>> get companyMembers =>
+      db.collection('company_members');
+
+  static CollectionReference<Map<String, dynamic>> get companyJoinCodes =>
+      db.collection('company_join_codes');
 
   static Timestamp now() => Timestamp.now();
 

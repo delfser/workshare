@@ -234,6 +234,130 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
         false;
   }
 
+  Future<void> _mergeIntoAnotherProject({
+    required String userId,
+  }) async {
+    try {
+      final memberships = await _projectService
+          .streamUserMemberships(userId)
+          .first
+          .timeout(const Duration(seconds: 12));
+
+      final targetIds = memberships
+          .where((m) => m.projectId != widget.project.id)
+          .map((m) => m.projectId)
+          .toSet()
+          .toList();
+
+      if (targetIds.isEmpty) {
+        if (!mounted) return;
+        showAppNotice(
+          context,
+          'Kein anderes Projekt mit Admin/Owner-Recht gefunden.',
+          type: AppNoticeType.info,
+        );
+        return;
+      }
+
+      final targetProjects = await _projectService.fetchProjectsByIds(targetIds);
+
+      if (targetProjects.isEmpty) {
+        if (!mounted) return;
+        showAppNotice(
+          context,
+          'Kein Zielprojekt verfügbar.',
+          type: AppNoticeType.info,
+        );
+        return;
+      }
+
+      if (!mounted) return;
+      final target = await showDialog<Project>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Projekt zusammenführen'),
+          content: SizedBox(
+            width: 420,
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: targetProjects.length,
+              separatorBuilder: (_, __) => const Divider(height: 1),
+              itemBuilder: (_, index) {
+                final p = targetProjects[index];
+                return ListTile(
+                  title: Text(p.name),
+                  subtitle: Text('Code: ${p.projectCode ?? '-'}'),
+                  onTap: () => Navigator.of(dialogContext).pop(p),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: const Text('Abbrechen'),
+            ),
+          ],
+        ),
+      );
+
+      if (!mounted || target == null) return;
+
+      final confirm = await showDialog<bool>(
+            context: context,
+            builder: (dialogContext) => AlertDialog(
+              title: const Text('Zusammenführen bestätigen'),
+              content: Text(
+                'Projekt "${widget.project.name}" wird in "${target.name}" übernommen. '
+                'Danach wird das Quellprojekt gelöscht. Fortfahren?',
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('Abbrechen'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: const Text('Zusammenführen'),
+                ),
+              ],
+            ),
+          ) ??
+          false;
+
+      if (!confirm || !mounted) return;
+
+      final outcome = await _projectService.mergeProjectIntoTarget(
+        sourceProjectId: widget.project.id,
+        targetProjectId: target.id,
+        actorUserId: userId,
+      );
+
+      if (!mounted) return;
+      showAppNotice(
+        context,
+        outcome == MergeProjectOutcome.fullMerged
+            ? 'Projekt wurde in "${target.name}" zusammengeführt.'
+            : 'Inhalte wurden nach "${target.name}" kopiert. '
+                'Quellprojekt bleibt erhalten (keine Admin/Owner-Rechte).',
+        type: AppNoticeType.success,
+      );
+      if (outcome == MergeProjectOutcome.fullMerged) {
+        Navigator.of(context).pop();
+      }
+    } catch (e) {
+      if (!mounted) return;
+      showAppNotice(
+        context,
+        friendlyErrorMessage(
+          e,
+          fallback: 'Projekt konnte nicht zusammengeführt werden.',
+        ),
+        type: AppNoticeType.error,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final user = context.watch<AuthProvider>().user;
@@ -281,6 +405,14 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
           appBar: AppBar(
             title: const WorkShareAppBarTitle('WorkShare'),
             actions: [
+              if (canMembers)
+                IconButton(
+                  icon: const Icon(Icons.merge_type),
+                  tooltip: 'Projekt zusammenführen',
+                  onPressed: () => _mergeIntoAnotherProject(
+                    userId: user.uid,
+                  ),
+                ),
               IconButton(
                 icon: const Icon(Icons.picture_as_pdf_outlined),
                 onPressed: () async {

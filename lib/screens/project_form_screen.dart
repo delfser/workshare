@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -51,6 +53,7 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
     setState(() => _busy = true);
     try {
       var queuedOffline = false;
+      String? createdProjectId;
       if (_isEdit) {
         await _service
             .updateProject(
@@ -65,7 +68,7 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
           },
         );
       } else {
-        await _service
+        createdProjectId = await _service
             .createProject(
           ownerId: user.uid,
           ownerEmail: user.email ?? '',
@@ -76,12 +79,16 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
           const Duration(milliseconds: 1200),
           onTimeout: () {
             queuedOffline = true;
+            return '';
           },
         );
       }
 
       if (mounted) {
-        Navigator.pop(context);
+        Navigator.pop(
+          context,
+          _isEdit ? null : (createdProjectId?.isNotEmpty == true ? createdProjectId : null),
+        );
         showAppNotice(
           context,
           queuedOffline
@@ -107,6 +114,9 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
 
   Future<void> _delete() async {
     if (!_isEdit) return;
+    final user = context.read<AuthProvider>().user;
+    if (user == null) return;
+
     final confirmed = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
@@ -134,6 +144,33 @@ class _ProjectFormScreenState extends State<ProjectFormScreen> {
         showAppNotice(context, 'Projekt wurde gelöscht.',
             type: AppNoticeType.success);
       }
+    } on FirebaseException catch (e) {
+      if (e.code == 'permission-denied') {
+        try {
+          await _service.removeMember(
+            projectId: widget.project!.id,
+            userId: user.uid,
+          );
+          if (mounted) {
+            Navigator.pop(context);
+            showAppNotice(
+              context,
+              'Keine Löschrechte. Projekt wurde aus deiner Liste entfernt.',
+              type: AppNoticeType.info,
+            );
+          }
+          return;
+        } catch (_) {
+          // Fallthrough to generic message below.
+        }
+      }
+      if (!mounted) return;
+      showAppNotice(
+        context,
+        friendlyErrorMessage(e,
+            fallback: 'Projekt konnte nicht gelöscht werden.'),
+        type: AppNoticeType.error,
+      );
     } on TimeoutException {
       if (!mounted) return;
       showAppNotice(context, 'Löschen dauert zu lange. Bitte erneut versuchen.',

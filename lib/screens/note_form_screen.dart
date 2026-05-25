@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 
 import '../models/project.dart';
 import '../models/project_note.dart';
@@ -29,7 +30,11 @@ class _NoteFormScreenState extends State<NoteFormScreen> {
   final _formKey = GlobalKey<FormState>();
   final _textCtrl = TextEditingController();
   final _service = ProjectNoteService();
+  final _speech = stt.SpeechToText();
   bool _busy = false;
+  bool _speechReady = false;
+  bool _listening = false;
+  String _speechBaseText = '';
 
   bool get _isEdit => widget.note != null;
 
@@ -37,12 +42,69 @@ class _NoteFormScreenState extends State<NoteFormScreen> {
   void initState() {
     super.initState();
     _textCtrl.text = widget.note?.text ?? '';
+    unawaited(_initSpeech());
   }
 
   @override
   void dispose() {
+    _speech.stop();
     _textCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _initSpeech() async {
+    try {
+      final available = await _speech.initialize();
+      if (!mounted) return;
+      setState(() => _speechReady = available);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _speechReady = false);
+    }
+  }
+
+  Future<void> _toggleSpeechInput() async {
+    if (_listening) {
+      await _speech.stop();
+      if (!mounted) return;
+      setState(() => _listening = false);
+      return;
+    }
+
+    if (!_speechReady) {
+      await _initSpeech();
+      if (!_speechReady) {
+        if (!mounted) return;
+        showAppNotice(
+          context,
+          'Spracheingabe ist auf diesem Gerät nicht verfügbar.',
+          type: AppNoticeType.info,
+        );
+        return;
+      }
+    }
+
+    _speechBaseText = _textCtrl.text.trim();
+    await _speech.listen(
+      localeId: 'de_DE',
+      onResult: (result) {
+        final words = result.recognizedWords.trim();
+        if (words.isEmpty) return;
+        final merged = _speechBaseText.isEmpty
+            ? words
+            : '$_speechBaseText $words'.trim();
+        _textCtrl.value = TextEditingValue(
+          text: merged,
+          selection: TextSelection.collapsed(offset: merged.length),
+        );
+      },
+      listenOptions: stt.SpeechListenOptions(
+        partialResults: true,
+        cancelOnError: true,
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _listening = true);
   }
 
   Future<void> _save() async {
@@ -127,7 +189,16 @@ class _NoteFormScreenState extends State<NoteFormScreen> {
                       controller: _textCtrl,
                       minLines: 3,
                       maxLines: 8,
-                      decoration: const InputDecoration(labelText: 'Notiz'),
+                      decoration: InputDecoration(
+                        labelText: 'Notiz',
+                        suffixIcon: IconButton(
+                          onPressed: _toggleSpeechInput,
+                          tooltip: _listening
+                              ? 'Spracheingabe stoppen'
+                              : 'Spracheingabe starten',
+                          icon: Icon(_listening ? Icons.mic : Icons.mic_none),
+                        ),
+                      ),
                       validator: (v) =>
                           Validators.requiredText(v, label: 'Notiz'),
                     ),

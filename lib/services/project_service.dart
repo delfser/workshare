@@ -22,6 +22,8 @@ class JoinByCodeOutcome {
   final String projectId;
 }
 
+enum MergeProjectOutcome { fullMerged, copiedOnly }
+
 class ProjectService {
   static const _joinAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   final _random = Random.secure();
@@ -109,7 +111,7 @@ class ProjectService {
     });
   }
 
-  Future<void> createProject({
+  Future<String> createProject({
     required String ownerId,
     required String ownerEmail,
     required String name,
@@ -200,6 +202,7 @@ class ProjectService {
     });
 
     await batch.commit();
+    return doc.id;
   }
 
   Future<String> ensureProjectJoinCode({
@@ -326,6 +329,19 @@ class ProjectService {
     }
   }
 
+  Future<List<Project>> fetchProjectsByIds(List<String> projectIds) async {
+    final ids = projectIds.toSet().toList();
+    if (ids.isEmpty) return const <Project>[];
+
+    final projects = <Project>[];
+    for (final id in ids) {
+      final project = await getProjectById(id);
+      if (project != null) projects.add(project);
+    }
+    projects.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return projects;
+  }
+
   Future<void> updateProject({
     required String projectId,
     required String name,
@@ -359,6 +375,243 @@ class ProjectService {
     });
   }
 
+  int _rolePriority(ProjectRole role) {
+    switch (role) {
+      case ProjectRole.owner:
+        return 4;
+      case ProjectRole.admin:
+        return 3;
+      case ProjectRole.worker:
+        return 2;
+      case ProjectRole.viewer:
+        return 1;
+    }
+  }
+
+  bool _canManageRole(ProjectRole role) =>
+      role == ProjectRole.owner || role == ProjectRole.admin;
+
+  Future<MergeProjectOutcome> mergeProjectIntoTarget({
+    required String sourceProjectId,
+    required String targetProjectId,
+    required String actorUserId,
+  }) async {
+    if (sourceProjectId == targetProjectId) {
+      throw StateError('Quell- und Zielprojekt sind identisch.');
+    }
+
+    final sourceProjectRef = FirebaseService.projects.doc(sourceProjectId);
+    final targetProjectRef = FirebaseService.projects.doc(targetProjectId);
+
+    final sourceProjectDoc = await sourceProjectRef
+        .get()
+        .timeout(const Duration(seconds: 15));
+    final targetProjectDoc = await targetProjectRef
+        .get()
+        .timeout(const Duration(seconds: 15));
+
+    if (!sourceProjectDoc.exists || sourceProjectDoc.data() == null) {
+      throw StateError('Quellprojekt nicht gefunden.');
+    }
+    if (!targetProjectDoc.exists || targetProjectDoc.data() == null) {
+      throw StateError('Zielprojekt nicht gefunden.');
+    }
+
+    final targetOwnerId =
+        (targetProjectDoc.data()!['ownerId'] as String?)?.trim() ?? '';
+    final now = FirebaseService.now();
+
+    final sourceMaterials = await FirebaseService.materials
+        .where('projectId', isEqualTo: sourceProjectId)
+        .get()
+        .timeout(const Duration(seconds: 20));
+    final sourceNotes = await FirebaseService.projectNotes
+        .where('projectId', isEqualTo: sourceProjectId)
+        .get()
+        .timeout(const Duration(seconds: 20));
+    final sourceWorkLogs = await FirebaseService.workLogs
+        .where('projectId', isEqualTo: sourceProjectId)
+        .get()
+        .timeout(const Duration(seconds: 20));
+    final sourcePhotos = await FirebaseService.projectPhotos
+        .where('projectId', isEqualTo: sourceProjectId)
+        .get()
+        .timeout(const Duration(seconds: 20));
+    final sourceMembers = await FirebaseService.members
+        .where('projectId', isEqualTo: sourceProjectId)
+        .get()
+        .timeout(const Duration(seconds: 20));
+    final targetMembers = await FirebaseService.members
+        .where('projectId', isEqualTo: targetProjectId)
+        .get()
+        .timeout(const Duration(seconds: 20));
+    final sourceInvitations = await FirebaseService.invitations
+        .where('projectId', isEqualTo: sourceProjectId)
+        .get()
+        .timeout(const Duration(seconds: 20));
+    final sourceJoinCodes = await FirebaseService.projectJoinCodes
+        .where('projectId', isEqualTo: sourceProjectId)
+        .get()
+        .timeout(const Duration(seconds: 20));
+
+    final existingTargetRoles = <String, ProjectRole>{};
+    ProjectRole? actorSourceRole;
+    for (final doc in sourceMembers.docs) {
+      final data = doc.data();
+      final userId = (data['userId'] as String?)?.trim() ?? '';
+      if (userId == actorUserId) {
+        actorSourceRole =
+            ProjectRoleX.fromString((data['role'] as String?) ?? 'viewer');
+        break;
+      }
+    }
+
+    ProjectRole? actorTargetRole;
+    for (final doc in targetMembers.docs) {
+      final data = doc.data();
+      final userId = (data['userId'] as String?)?.trim() ?? '';
+      if (userId.isEmpty) continue;
+      final role = ProjectRoleX.fromString((data['role'] as String?) ?? 'viewer');
+      existingTargetRoles[userId] = role;
+      if (userId == actorUserId) {
+        actorTargetRole = role;
+      }
+    }
+
+    if (actorSourceRole == null || actorTargetRole == null) {
+      throw StateError('Deine Projektrolle konnte nicht ermittelt werden.');
+    }
+
+    final canWriteBoth = _rolePriority(actorSourceRole) >=
+            _rolePriority(ProjectRole.worker) &&
+        _rolePriority(actorTargetRole) >= _rolePriority(ProjectRole.worker);
+    if (!canWriteBoth) {
+      throw StateError(
+          'Zum Zusammenführen brauchst du mindestens Worker-Rechte in beiden Projekten.');
+    }
+    final fullMerge =
+        _canManageRole(actorSourceRole) && _canManageRole(actorTargetRole);
+
+    WriteBatch batch = FirebaseService.db.batch();
+    var pending = 0;
+    Future<void> queue(void Function(WriteBatch b) op) async {
+      op(batch);
+      pending++;
+      if (pending >= 380) {
+        await batch.commit().timeout(const Duration(seconds: 20));
+        batch = FirebaseService.db.batch();
+        pending = 0;
+      }
+    }
+
+    Future<void> copyDocs(
+      QuerySnapshot<Map<String, dynamic>> snapshot,
+      CollectionReference<Map<String, dynamic>> targetCollection, {
+      bool forceCreatedByActor = false,
+      required bool deleteSource,
+    }) async {
+      for (final doc in snapshot.docs) {
+        final data = Map<String, dynamic>.from(doc.data());
+        final targetRef = targetCollection.doc();
+        data['id'] = targetRef.id;
+        data['projectId'] = targetProjectId;
+        data['updatedAt'] = now;
+        if (forceCreatedByActor) {
+          data['createdBy'] = actorUserId;
+        }
+        await queue((b) => b.set(targetRef, data));
+        if (deleteSource) {
+          await queue((b) => b.delete(doc.reference));
+        }
+      }
+    }
+
+    await copyDocs(
+      sourceMaterials,
+      FirebaseService.materials,
+      deleteSource: fullMerge,
+    );
+    await copyDocs(
+      sourceNotes,
+      FirebaseService.projectNotes,
+      deleteSource: fullMerge,
+    );
+    await copyDocs(
+      sourceWorkLogs,
+      FirebaseService.workLogs,
+      deleteSource: fullMerge,
+    );
+    await copyDocs(
+      sourcePhotos,
+      FirebaseService.projectPhotos,
+      forceCreatedByActor: true,
+      deleteSource: fullMerge,
+    );
+
+    if (fullMerge) {
+      for (final sourceMember in sourceMembers.docs) {
+        final data = sourceMember.data();
+        final userId = (data['userId'] as String?)?.trim() ?? '';
+        if (userId.isEmpty) {
+          await queue((b) => b.delete(sourceMember.reference));
+          continue;
+        }
+
+        var incomingRole =
+            ProjectRoleX.fromString((data['role'] as String?) ?? 'viewer');
+        if (incomingRole == ProjectRole.owner && userId != targetOwnerId) {
+          incomingRole = ProjectRole.admin;
+        }
+
+        if (userId == targetOwnerId) {
+          await queue((b) => b.delete(sourceMember.reference));
+          continue;
+        }
+
+        final targetMemberId = '${targetProjectId}_$userId';
+        final targetMemberRef = FirebaseService.members.doc(targetMemberId);
+        final existingRole = existingTargetRoles[userId];
+
+        if (existingRole == null) {
+          final mergedMember = {
+            'id': targetMemberId,
+            'projectId': targetProjectId,
+            'userId': userId,
+            'email': (data['email'] as String?) ?? '',
+            'role': incomingRole.value,
+            'invitedBy': (data['invitedBy'] as String?) ?? actorUserId,
+            'joinedAt': data['joinedAt'] ?? now,
+          };
+          await queue((b) => b.set(targetMemberRef, mergedMember));
+          existingTargetRoles[userId] = incomingRole;
+        } else if (_rolePriority(incomingRole) > _rolePriority(existingRole)) {
+          await queue(
+              (b) => b.update(targetMemberRef, {'role': incomingRole.value}));
+          existingTargetRoles[userId] = incomingRole;
+        }
+
+        await queue((b) => b.delete(sourceMember.reference));
+      }
+
+      for (final invitation in sourceInvitations.docs) {
+        await queue((b) => b.delete(invitation.reference));
+      }
+
+      for (final joinCode in sourceJoinCodes.docs) {
+        await queue((b) => b.delete(joinCode.reference));
+      }
+
+      await queue((b) => b.delete(sourceProjectRef));
+      await queue((b) => b.update(targetProjectRef, {'updatedAt': now}));
+    }
+
+    if (pending > 0) {
+      await batch.commit().timeout(const Duration(seconds: 20));
+    }
+
+    return fullMerge ? MergeProjectOutcome.fullMerged : MergeProjectOutcome.copiedOnly;
+  }
+
   Future<void> deleteProject(String projectId) async {
     final members = await FirebaseService.members
         .where('projectId', isEqualTo: projectId)
@@ -389,10 +642,20 @@ class ProjectService {
         .get()
         .timeout(const Duration(seconds: 15));
 
-    // Delete storage files first (best effort). Firestore docs are the source of truth.
-    for (final doc in photos.docs) {
-      final storagePath = (doc.data()['storagePath'] as String?) ?? '';
-      if (storagePath.trim().isEmpty) continue;
+    // Delete storage files first (best effort), but keep shared files that are
+    // still referenced by photos in other projects (e.g. after merge-copy).
+    final uniquePaths = <String>{
+      for (final doc in photos.docs)
+        ((doc.data()['storagePath'] as String?) ?? '').trim(),
+    }..removeWhere((p) => p.isEmpty);
+
+    for (final storagePath in uniquePaths) {
+      final sharedOutsideProject =
+          await _isStoragePathReferencedOutsideProject(
+        projectId: projectId,
+        storagePath: storagePath,
+      );
+      if (sharedOutsideProject) continue;
       try {
         await FirebaseService.storage.ref().child(storagePath).delete().timeout(
               const Duration(seconds: 15),
@@ -414,6 +677,30 @@ class ProjectService {
     ];
 
     await _deleteRefsInChunks(refs);
+  }
+
+  Future<bool> _isStoragePathReferencedOutsideProject({
+    required String projectId,
+    required String storagePath,
+  }) async {
+    try {
+      final snapshot = await FirebaseService.projectPhotos
+          .where('storagePath', isEqualTo: storagePath)
+          .get()
+          .timeout(const Duration(seconds: 15));
+      for (final doc in snapshot.docs) {
+        final docProjectId = (doc.data()['projectId'] as String?) ?? '';
+        if (docProjectId.isNotEmpty && docProjectId != projectId) {
+          return true;
+        }
+      }
+      return false;
+    } catch (_) {
+      // If we cannot verify cross-project usage (e.g. permission-denied on
+      // global storagePath query), keep the file and continue deleting docs.
+      // This prevents project-delete from failing due to a photo cleanup check.
+      return true;
+    }
   }
 
   Future<void> _deleteRefsInChunks(

@@ -69,6 +69,15 @@ android {
     }
 }
 
+configurations.all {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "com.google.mlkit" && requested.name == "barcode-scanning") {
+            useVersion("17.3.0")
+            because("16 KB page size support requirement on Google Play")
+        }
+    }
+}
+
 flutter {
     source = "../.."
 }

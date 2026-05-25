@@ -308,7 +308,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   bool _canArchive(ProjectRole role) =>
       role == ProjectRole.owner || role == ProjectRole.admin;
 
-  bool _canDeleteProject(ProjectRole role) => role == ProjectRole.owner;
+  bool _canDeleteProject(ProjectRole role) =>
+      role == ProjectRole.owner || role == ProjectRole.admin;
 
   bool _canLeaveProject(ProjectRole role) => role != ProjectRole.owner;
 
@@ -379,7 +380,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     }
   }
 
-  Future<void> _handleDelete(String projectId) async {
+  Future<void> _handleDelete({
+    required String projectId,
+    required String userId,
+    required ProjectRole role,
+  }) async {
     final confirm = await showDialog<bool>(
           context: context,
           builder: (context) => AlertDialog(
@@ -405,6 +410,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       if (!mounted) return;
       showAppNotice(context, 'Projekt gelöscht.', type: AppNoticeType.success);
     } catch (e) {
+      if (e is FirebaseException && e.code == 'permission-denied') {
+        if (!mounted) return;
+        if (_canLeaveProject(role)) {
+          await _handleLeaveProject(projectId: projectId, userId: userId);
+          return;
+        }
+      }
       if (!mounted) return;
       showAppNotice(
         context,
@@ -550,6 +562,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     _lastProjects = [project, ..._lastProjects];
   }
 
+  void _invalidateProjectStreams() {
+    _projectsStream = null;
+    _projectsStreamKey = '';
+    _membershipsStream = null;
+    _membershipsUserId = null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
@@ -646,9 +665,20 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () async {
-          await Navigator.of(context).push(
+          final createdProjectId = await Navigator.of(context).push<String>(
               MaterialPageRoute(builder: (_) => const ProjectFormScreen()));
-          if (mounted) setState(() {});
+          if (!mounted) return;
+          if (createdProjectId != null && createdProjectId.trim().isNotEmpty) {
+            await _addJoinedProjectLocally(
+              projectId: createdProjectId.trim(),
+              userId: user.uid,
+              email: user.email ?? '',
+            );
+          }
+          if (!mounted) return;
+          setState(() {
+            _invalidateProjectStreams();
+          });
         },
         child: const Icon(Icons.add),
       ),
@@ -804,7 +834,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       await _handleArchive(project.id, !project.archived);
                     } else {
                       if (canDeleteProject) {
-                        await _handleDelete(project.id);
+                        await _handleDelete(
+                          projectId: project.id,
+                          userId: user.uid,
+                          role: role,
+                        );
                       } else if (canLeaveProject) {
                         await _handleLeaveProject(
                             projectId: project.id, userId: user.uid);
@@ -903,7 +937,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                                       project.id, !project.archived);
                                 }
                                 if (value == 'delete' && canDeleteProject) {
-                                  await _handleDelete(project.id);
+                                  await _handleDelete(
+                                    projectId: project.id,
+                                    userId: user.uid,
+                                    role: role,
+                                  );
                                 }
                                 if (value == 'leave' && canLeaveProject) {
                                   await _handleLeaveProject(

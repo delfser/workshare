@@ -1,4 +1,5 @@
 enum ProjectRole { owner, admin, worker, viewer }
+enum ProjectStatus { inProgress, done }
 
 enum InvitationStatus { pending, accepted, revoked }
 
@@ -14,6 +15,28 @@ extension ProjectRoleX on ProjectRole {
       (r) => r.name == normalized,
       orElse: () => ProjectRole.viewer,
     );
+  }
+}
+
+extension ProjectStatusX on ProjectStatus {
+  String get value {
+    switch (this) {
+      case ProjectStatus.inProgress:
+        return 'in_progress';
+      case ProjectStatus.done:
+        return 'done';
+    }
+  }
+
+  static ProjectStatus fromString(String raw) {
+    final normalized = raw.trim().toLowerCase();
+    switch (normalized) {
+      case 'done':
+        return ProjectStatus.done;
+      case 'in_progress':
+      default:
+        return ProjectStatus.inProgress;
+    }
   }
 }
 

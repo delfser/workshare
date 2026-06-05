@@ -9,6 +9,7 @@ import '../models/project.dart';
 import '../models/project_member.dart';
 import 'firebase_service.dart';
 import 'notification_service.dart';
+import 'project_activity_log_service.dart';
 
 enum JoinByCodeResult { joined, alreadyMember }
 
@@ -28,6 +29,21 @@ class ProjectService {
   static const _joinAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   final _random = Random.secure();
   final _notificationService = NotificationService();
+  final _activityLogService = ProjectActivityLogService();
+
+  Future<void> _logSafe({
+    required String projectId,
+    required String action,
+    required String message,
+  }) async {
+    try {
+      await _activityLogService.addLog(
+        projectId: projectId,
+        action: action,
+        message: message,
+      );
+    } catch (_) {}
+  }
 
   String _generateJoinCode([int length = 6]) {
     return List.generate(
@@ -154,6 +170,7 @@ class ProjectService {
       'workgroupId': workgroupId,
       'projectCode': code,
       'materialSortMode': 'input',
+      'status': ProjectStatus.inProgress.value,
       'archived': false,
       'createdAt': now,
       'updatedAt': now,
@@ -353,16 +370,28 @@ class ProjectService {
           description?.trim().isEmpty == true ? null : description?.trim(),
       'updatedAt': FirebaseService.now(),
     });
+    await _logSafe(
+      projectId: projectId,
+      action: 'project_updated',
+      message: 'Projektstammdaten bearbeitet.',
+    );
   }
 
   Future<void> setProjectArchived({
     required String projectId,
     required bool archived,
-  }) {
-    return FirebaseService.projects.doc(projectId).update({
+  }) async {
+    await FirebaseService.projects.doc(projectId).update({
       'archived': archived,
       'updatedAt': FirebaseService.now(),
     });
+    await _logSafe(
+      projectId: projectId,
+      action: 'project_archived_state',
+      message: archived
+          ? 'Projekt als erledigt/archiviert markiert.'
+          : 'Projekt wieder als aktiv markiert.',
+    );
   }
 
   Future<void> setMaterialSortMode({
@@ -373,6 +402,23 @@ class ProjectService {
       'materialSortMode': sortMode,
       'updatedAt': FirebaseService.now(),
     });
+  }
+
+  Future<void> setProjectStatus({
+    required String projectId,
+    required ProjectStatus status,
+  }) async {
+    await FirebaseService.projects.doc(projectId).update({
+      'status': status.value,
+      'updatedAt': FirebaseService.now(),
+    });
+    await _logSafe(
+      projectId: projectId,
+      action: 'project_status_changed',
+      message: status == ProjectStatus.done
+          ? 'Projektstatus auf Erledigt gesetzt.'
+          : 'Projektstatus auf In Bearbeitung gesetzt.',
+    );
   }
 
   int _rolePriority(ProjectRole role) {
@@ -403,12 +449,10 @@ class ProjectService {
     final sourceProjectRef = FirebaseService.projects.doc(sourceProjectId);
     final targetProjectRef = FirebaseService.projects.doc(targetProjectId);
 
-    final sourceProjectDoc = await sourceProjectRef
-        .get()
-        .timeout(const Duration(seconds: 15));
-    final targetProjectDoc = await targetProjectRef
-        .get()
-        .timeout(const Duration(seconds: 15));
+    final sourceProjectDoc =
+        await sourceProjectRef.get().timeout(const Duration(seconds: 15));
+    final targetProjectDoc =
+        await targetProjectRef.get().timeout(const Duration(seconds: 15));
 
     if (!sourceProjectDoc.exists || sourceProjectDoc.data() == null) {
       throw StateError('Quellprojekt nicht gefunden.');
@@ -471,7 +515,8 @@ class ProjectService {
       final data = doc.data();
       final userId = (data['userId'] as String?)?.trim() ?? '';
       if (userId.isEmpty) continue;
-      final role = ProjectRoleX.fromString((data['role'] as String?) ?? 'viewer');
+      final role =
+          ProjectRoleX.fromString((data['role'] as String?) ?? 'viewer');
       existingTargetRoles[userId] = role;
       if (userId == actorUserId) {
         actorTargetRole = role;
@@ -482,9 +527,9 @@ class ProjectService {
       throw StateError('Deine Projektrolle konnte nicht ermittelt werden.');
     }
 
-    final canWriteBoth = _rolePriority(actorSourceRole) >=
-            _rolePriority(ProjectRole.worker) &&
-        _rolePriority(actorTargetRole) >= _rolePriority(ProjectRole.worker);
+    final canWriteBoth =
+        _rolePriority(actorSourceRole) >= _rolePriority(ProjectRole.worker) &&
+            _rolePriority(actorTargetRole) >= _rolePriority(ProjectRole.worker);
     if (!canWriteBoth) {
       throw StateError(
           'Zum Zusammenführen brauchst du mindestens Worker-Rechte in beiden Projekten.');
@@ -609,7 +654,9 @@ class ProjectService {
       await batch.commit().timeout(const Duration(seconds: 20));
     }
 
-    return fullMerge ? MergeProjectOutcome.fullMerged : MergeProjectOutcome.copiedOnly;
+    return fullMerge
+        ? MergeProjectOutcome.fullMerged
+        : MergeProjectOutcome.copiedOnly;
   }
 
   Future<void> deleteProject(String projectId) async {
@@ -650,8 +697,7 @@ class ProjectService {
     }..removeWhere((p) => p.isEmpty);
 
     for (final storagePath in uniquePaths) {
-      final sharedOutsideProject =
-          await _isStoragePathReferencedOutsideProject(
+      final sharedOutsideProject = await _isStoragePathReferencedOutsideProject(
         projectId: projectId,
         storagePath: storagePath,
       );

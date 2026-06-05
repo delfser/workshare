@@ -47,6 +47,9 @@ class FirebaseService {
 
   static CollectionReference<Map<String, dynamic>> get projectJoinCodes =>
       db.collection('project_join_codes');
+  static CollectionReference<Map<String, dynamic>> projectActivityLogsFor(
+          String projectId) =>
+      projects.doc(projectId).collection('activity_logs');
 
   static CollectionReference<Map<String, dynamic>> get workgroups =>
       db.collection('workgroups');

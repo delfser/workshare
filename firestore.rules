@@ -602,6 +602,20 @@ service cloud.firestore {
           canManageProject(resource.data.projectId)
         );
     }
+    match /projects/{projectId}/activity_logs/{logId} {
+      allow read: if canReadProject(projectId);
+      allow create: if isSignedIn() &&
+        (
+          hasRole(projectId, ['owner', 'admin', 'worker']) ||
+          canManageProject(projectId)
+        ) &&
+        request.resource.data.projectId == projectId &&
+        request.resource.data.actorUserId == request.auth.uid &&
+        request.resource.data.message is string &&
+        request.resource.data.message.size() > 0;
+      allow update: if false;
+      allow delete: if false;
+    }
     match /invitations/{invitationId} {
       allow read: if isSignedIn() && (
         (

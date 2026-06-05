@@ -1,7 +1,24 @@
 import '../models/project_note.dart';
 import 'firebase_service.dart';
+import 'project_activity_log_service.dart';
 
 class ProjectNoteService {
+  final _logService = ProjectActivityLogService();
+
+  Future<void> _logSafe({
+    required String projectId,
+    required String action,
+    required String message,
+  }) async {
+    try {
+      await _logService.addLog(
+        projectId: projectId,
+        action: action,
+        message: message,
+      );
+    } catch (_) {}
+  }
+
   List<ProjectNote> _sort(List<ProjectNote> notes) {
     notes.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     return notes;
@@ -96,19 +113,62 @@ class ProjectNoteService {
       'createdAt': now,
       'updatedAt': now,
     });
+    await _logSafe(
+      projectId: projectId,
+      action: type == 'activity' ? 'activity_added' : 'note_added',
+      message:
+          '${type == 'activity' ? 'Tätigkeit' : 'Notiz'} hinzugefügt: "${text.trim()}".',
+    );
   }
 
-  Future<void> deleteNote(String noteId) {
-    return FirebaseService.projectNotes.doc(noteId).delete();
+  Future<void> deleteNote(String noteId) async {
+    String? projectId;
+    String type = 'note';
+    String text = '';
+    try {
+      final existing = await FirebaseService.projectNotes.doc(noteId).get();
+      final data = existing.data();
+      projectId = data?['projectId'] as String?;
+      type = (data?['type'] as String?) ?? 'note';
+      text = ((data?['text'] as String?) ?? '').trim();
+    } catch (_) {}
+
+    await FirebaseService.projectNotes.doc(noteId).delete();
+
+    if (projectId != null && projectId.isNotEmpty) {
+      await _logSafe(
+        projectId: projectId,
+        action: type == 'activity' ? 'activity_deleted' : 'note_deleted',
+        message:
+            '${type == 'activity' ? 'Tätigkeit' : 'Notiz'} gelöscht: "${text.isEmpty ? 'Ohne Text' : text}".',
+      );
+    }
   }
 
   Future<void> updateNote({
     required String noteId,
     required String text,
-  }) {
-    return FirebaseService.projectNotes.doc(noteId).update({
+  }) async {
+    String? projectId;
+    String type = 'note';
+    try {
+      final existing = await FirebaseService.projectNotes.doc(noteId).get();
+      final data = existing.data();
+      projectId = data?['projectId'] as String?;
+      type = (data?['type'] as String?) ?? 'note';
+    } catch (_) {}
+
+    await FirebaseService.projectNotes.doc(noteId).update({
       'text': text.trim(),
       'updatedAt': FirebaseService.now(),
     });
+    if (projectId != null && projectId.isNotEmpty) {
+      await _logSafe(
+        projectId: projectId,
+        action: type == 'activity' ? 'activity_updated' : 'note_updated',
+        message:
+            '${type == 'activity' ? 'Tätigkeit' : 'Notiz'} bearbeitet: "${text.trim()}".',
+      );
+    }
   }
 }

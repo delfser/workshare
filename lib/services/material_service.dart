@@ -2,8 +2,31 @@ import 'dart:async';
 
 import '../models/material_item.dart';
 import 'firebase_service.dart';
+import 'project_activity_log_service.dart';
 
 class MaterialService {
+  final _logService = ProjectActivityLogService();
+
+  String _formatQuantity(double value) {
+    return value == value.roundToDouble()
+        ? value.toInt().toString()
+        : value.toStringAsFixed(2);
+  }
+
+  Future<void> _logSafe({
+    required String projectId,
+    required String action,
+    required String message,
+  }) async {
+    try {
+      await _logService.addLog(
+        projectId: projectId,
+        action: action,
+        message: message,
+      );
+    } catch (_) {}
+  }
+
   bool _isSameMaterial({
     required Map<String, dynamic> existingData,
     required String normalizedNameLower,
@@ -99,6 +122,12 @@ class MaterialService {
           'catalogEntryId': existingCatalogId ?? catalogEntryId,
           'updatedAt': now,
         }).timeout(const Duration(milliseconds: 1200));
+        await _logSafe(
+          projectId: projectId,
+          action: 'material_merged',
+          message:
+              'Material "$normalizedName" wurde zusammengeführt (+${_formatQuantity(quantity)} $normalizedUnit).',
+        );
 
         return true;
       }
@@ -119,6 +148,12 @@ class MaterialService {
       'createdAt': now,
       'updatedAt': now,
     });
+    await _logSafe(
+      projectId: projectId,
+      action: 'material_added',
+      message:
+          'Material "$normalizedName" hinzugefügt (${_formatQuantity(quantity)} $normalizedUnit).',
+    );
     return false;
   }
 
@@ -160,8 +195,17 @@ class MaterialService {
     required double quantity,
     required String unit,
     String? catalogEntryId,
-  }) {
-    return FirebaseService.materials.doc(materialId).update({
+  }) async {
+    String? projectId;
+    try {
+      final existing = await FirebaseService.materials
+          .doc(materialId)
+          .get()
+          .timeout(const Duration(seconds: 10));
+      projectId = existing.data()?['projectId'] as String?;
+    } catch (_) {}
+
+    await FirebaseService.materials.doc(materialId).update({
       'name': name.trim(),
       'nameLower': name.trim().toLowerCase(),
       'quantity': quantity,
@@ -169,9 +213,38 @@ class MaterialService {
       'catalogEntryId': catalogEntryId,
       'updatedAt': FirebaseService.now(),
     });
+    if (projectId != null && projectId.isNotEmpty) {
+      await _logSafe(
+        projectId: projectId,
+        action: 'material_updated',
+        message:
+            'Material "$name" bearbeitet (${_formatQuantity(quantity)} ${unit.trim()}).',
+      );
+    }
   }
 
-  Future<void> deleteMaterial(String materialId) {
-    return FirebaseService.materials.doc(materialId).delete();
+  Future<void> deleteMaterial(String materialId) async {
+    String? projectId;
+    String? materialName;
+    try {
+      final existing = await FirebaseService.materials
+          .doc(materialId)
+          .get()
+          .timeout(const Duration(seconds: 10));
+      projectId = existing.data()?['projectId'] as String?;
+      materialName = existing.data()?['name'] as String?;
+    } catch (_) {}
+
+    await FirebaseService.materials.doc(materialId).delete();
+
+    if (projectId != null && projectId.isNotEmpty) {
+      final safeName = (materialName ?? '').trim();
+      await _logSafe(
+        projectId: projectId,
+        action: 'material_deleted',
+        message:
+            'Material "${safeName.isEmpty ? 'Unbekannt' : safeName}" gelöscht.',
+      );
+    }
   }
 }

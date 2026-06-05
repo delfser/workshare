@@ -562,6 +562,24 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     _lastProjects = [project, ..._lastProjects];
   }
 
+  String _statusText(ProjectStatus status) {
+    switch (status) {
+      case ProjectStatus.done:
+        return 'Erledigt';
+      case ProjectStatus.inProgress:
+        return 'In Bearbeitung';
+    }
+  }
+
+  Color _statusColor(ProjectStatus status) {
+    switch (status) {
+      case ProjectStatus.done:
+        return Colors.green;
+      case ProjectStatus.inProgress:
+        return Colors.red;
+    }
+  }
+
   void _invalidateProjectStreams() {
     _projectsStream = null;
     _projectsStreamKey = '';
@@ -754,6 +772,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                   workgroupId: project.workgroupId,
                   projectCode: project.projectCode,
                   materialSortMode: project.materialSortMode,
+                  status: project.status,
                   archived: overrideArchived,
                   createdAt: project.createdAt,
                   updatedAt: project.updatedAt,
@@ -775,6 +794,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                     workgroupId: project.workgroupId,
                     projectCode: project.projectCode,
                     materialSortMode: project.materialSortMode,
+                    status: project.status,
                     archived: overrideArchived,
                     createdAt: project.createdAt,
                     updatedAt: project.updatedAt,
@@ -923,9 +943,40 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                         style: const TextStyle(
                             fontSize: 18, fontWeight: FontWeight.w600),
                       ),
-                      subtitle: Text(
-                        '${_roleText(role)}\nCode: ${project.projectCode ?? '-'}',
-                        style: const TextStyle(fontSize: 12),
+                      subtitle: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _roleText(role),
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          Text(
+                            'Code: ${project.projectCode ?? '-'}',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          const SizedBox(height: 2),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: _statusColor(project.status),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                _statusText(project.status),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
                       ),
                       trailing: (canArchive ||
                               canDeleteProject ||

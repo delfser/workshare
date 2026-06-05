@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -8,7 +8,9 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/material_item.dart';
+import '../models/enums.dart';
 import '../models/project.dart';
+import '../models/project_activity_log.dart';
 import '../models/project_member.dart';
 import '../models/project_note.dart';
 import '../models/project_photo.dart';
@@ -20,6 +22,7 @@ import '../services/project_photo_service.dart';
 import '../services/project_note_service.dart';
 import '../services/project_service.dart';
 import '../services/work_log_service.dart';
+import '../services/project_activity_log_service.dart';
 import '../utils/app_notice.dart';
 import '../utils/error_mapper.dart';
 import '../utils/role_utils.dart';
@@ -47,6 +50,7 @@ class ProjectDetailScreen extends StatefulWidget {
 class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
   int _sectionIndex = 3;
   String? _runtimeProjectCode;
+  ProjectStatus? _runtimeProjectStatus;
   String _materialSortMode = 'input';
   final _projectService = ProjectService();
   final _materialService = MaterialService();
@@ -54,10 +58,12 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
   final _workLogService = WorkLogService();
   final _pdfService = PdfExportService();
   final _photoService = ProjectPhotoService();
+  final _activityLogService = ProjectActivityLogService();
   final _picker = ImagePicker();
   Stream<ProjectMember?>? _membershipStream;
   String? _membershipUid;
   late final Stream<List<ProjectPhoto>> _photosStream;
+  late final Stream<List<ProjectActivityLog>> _activityLogsStream;
   late final Stream<List<ProjectNote>> _activitiesStream;
   late final Stream<List<ProjectNote>> _notesStream;
   late final Stream<List<WorkLog>> _workLogsStream;
@@ -112,8 +118,10 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
   void initState() {
     super.initState();
     _runtimeProjectCode = widget.project.projectCode;
+    _runtimeProjectStatus = widget.project.status;
     _materialSortMode = widget.project.materialSortMode;
     _photosStream = _photoService.streamPhotos(widget.project.id);
+    _activityLogsStream = _activityLogService.streamLogs(widget.project.id);
     _activitiesStream = _noteService.streamActivities(widget.project.id);
     _notesStream = _noteService.streamRegularNotes(widget.project.id);
     _workLogsStream = _workLogService.streamWorkLogs(widget.project.id);
@@ -149,6 +157,15 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
         '$count Foto(s) lokal gespeichert. Upload läuft im Hintergrund.',
         type: AppNoticeType.success,
       );
+      if (count > 0) {
+        try {
+          await _activityLogService.addLog(
+            projectId: widget.project.id,
+            action: 'photo_added',
+            message: '$count Foto(s) hinzugefügt.',
+          );
+        } catch (_) {}
+      }
     } catch (e) {
       if (!mounted) return;
       showAppNotice(
@@ -234,6 +251,59 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
         false;
   }
 
+  String _statusText(ProjectStatus status) {
+    switch (status) {
+      case ProjectStatus.done:
+        return 'Erledigt';
+      case ProjectStatus.inProgress:
+        return 'In Bearbeitung';
+    }
+  }
+
+  Color _statusColor(ProjectStatus status) {
+    switch (status) {
+      case ProjectStatus.done:
+        return Colors.green;
+      case ProjectStatus.inProgress:
+        return Colors.red;
+    }
+  }
+
+  String _formatDateTime(DateTime value) {
+    return DateFormat('dd.MM.yyyy HH:mm').format(value);
+  }
+
+  Future<void> _setProjectStatus(ProjectStatus status) async {
+    final current = _runtimeProjectStatus ?? widget.project.status;
+    if (current == status) return;
+    setState(() => _runtimeProjectStatus = status);
+    try {
+      await _projectService.setProjectStatus(
+        projectId: widget.project.id,
+        status: status,
+      );
+      if (!mounted) return;
+      showAppNotice(
+        context,
+        status == ProjectStatus.done
+            ? 'Projektstatus: Erledigt'
+            : 'Projektstatus: In Bearbeitung',
+        type: AppNoticeType.success,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _runtimeProjectStatus = current);
+      showAppNotice(
+        context,
+        friendlyErrorMessage(
+          e,
+          fallback: 'Projektstatus konnte nicht gespeichert werden.',
+        ),
+        type: AppNoticeType.error,
+      );
+    }
+  }
+
   Future<void> _mergeIntoAnotherProject({
     required String userId,
   }) async {
@@ -259,7 +329,8 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
         return;
       }
 
-      final targetProjects = await _projectService.fetchProjectsByIds(targetIds);
+      final targetProjects =
+          await _projectService.fetchProjectsByIds(targetIds);
 
       if (targetProjects.isEmpty) {
         if (!mounted) return;
@@ -400,6 +471,7 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
         final canMembers = canManageMembers(membership.role);
         final date = DateFormat('d.M.y').format(widget.project.createdAt);
         final projectCode = _runtimeProjectCode ?? widget.project.projectCode;
+        final projectStatus = _runtimeProjectStatus ?? widget.project.status;
 
         return Scaffold(
           appBar: AppBar(
@@ -527,6 +599,68 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
                                   .colorScheme
                                   .onSurfaceVariant,
                             ),
+                          ),
+                          const SizedBox(height: 4),
+                          InkWell(
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: canMembers
+                                ? () => _setProjectStatus(
+                                      projectStatus == ProjectStatus.done
+                                          ? ProjectStatus.inProgress
+                                          : ProjectStatus.done,
+                                    )
+                                : null,
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Container(
+                                  width: 9,
+                                  height: 9,
+                                  decoration: BoxDecoration(
+                                    color: _statusColor(projectStatus),
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Text(
+                                  _statusText(projectStatus),
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                if (canMembers) ...[
+                                  const SizedBox(width: 6),
+                                  Icon(
+                                    Icons.swap_horiz_rounded,
+                                    size: 14,
+                                    color: Theme.of(context)
+                                        .colorScheme
+                                        .onSurfaceVariant,
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          StreamBuilder<List<ProjectActivityLog>>(
+                            stream: _activityLogsStream,
+                            builder: (context, snapshot) {
+                              final logs =
+                                  snapshot.data ?? const <ProjectActivityLog>[];
+                              final latestTime = logs.isNotEmpty
+                                  ? logs.first.createdAt
+                                  : widget.project.updatedAt;
+                              return Text(
+                                'Zuletzt bearbeitet: ${_formatDateTime(latestTime)}',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: Theme.of(context)
+                                      .colorScheme
+                                      .onSurfaceVariant,
+                                ),
+                              );
+                            },
                           ),
                           const SizedBox(height: 4),
                           Row(
@@ -708,6 +842,14 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
                       userId: user.uid,
                       canWrite: canWrite,
                     ),
+                    _buildSectionBody(
+                      index: 5,
+                      noteService: _noteService,
+                      workLogService: _workLogService,
+                      materialService: _materialService,
+                      userId: user.uid,
+                      canWrite: canWrite,
+                    ),
                   ],
                 ),
               ),
@@ -726,6 +868,57 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
     required String userId,
     required bool canWrite,
   }) {
+    if (index == 5) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: StreamBuilder<List<ProjectActivityLog>>(
+          stream: _activityLogsStream,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState == ConnectionState.waiting) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) {
+              return const Center(
+                child: Text('Bearbeitungs-Log konnte nicht geladen werden.'),
+              );
+            }
+            final logs = snapshot.data ?? const <ProjectActivityLog>[];
+            if (logs.isEmpty) {
+              return const Center(
+                child: Text('Noch keine Änderungen im Log vorhanden.'),
+              );
+            }
+            return ListView.builder(
+              itemCount: logs.length,
+              itemBuilder: (context, i) {
+                final log = logs[i];
+                final actor = log.actorEmail.trim().isEmpty
+                    ? 'Unbekannt'
+                    : log.actorEmail.trim();
+                return Card(
+                  elevation: 0,
+                  child: ListTile(
+                    dense: true,
+                    title: Text(
+                      log.message,
+                      style: const TextStyle(fontSize: 14),
+                    ),
+                    subtitle: Text(
+                      '${_formatDateTime(log.createdAt)} · $actor',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      );
+    }
+
     if (index == 4) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 8, 12, 80),
@@ -1135,6 +1328,13 @@ class _ProjectDetailScreenState extends State<ProjectDetailScreen> {
                                   onPressed: () async {
                                     try {
                                       await _photoService.deletePhoto(photo);
+                                      try {
+                                        await _activityLogService.addLog(
+                                          projectId: widget.project.id,
+                                          action: 'photo_deleted',
+                                          message: 'Foto gelöscht.',
+                                        );
+                                      } catch (_) {}
                                       if (!context.mounted) return;
                                       showAppNotice(context, 'Foto gelöscht.',
                                           type: AppNoticeType.success);
@@ -1298,7 +1498,8 @@ class _MiniSectionSelector extends StatelessWidget {
       'Arbeitszeit',
       'Tätigkeiten',
       'Materialien',
-      'Notizen'
+      'Notizen',
+      'Log',
     ];
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final labelColor =
@@ -1326,4 +1527,3 @@ class _MiniSectionSelector extends StatelessWidget {
     );
   }
 }
-
